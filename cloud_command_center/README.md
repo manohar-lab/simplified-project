@@ -110,3 +110,4 @@ python -m pytest cloud_command_center/tests/test_phase1.py -v
 streamlit run cloud_command_center/app.py --server.port 8503
 ```
 Open **http://localhost:8503** to access the multi-page comparison console.
+  done
