@@ -42,6 +42,16 @@ def render_provider_card(record: CloudPricingRecord, rank: Optional[int] = None)
             Est. Monthly Run-Rate: <strong style="color:#10B981; font-family:'JetBrains Mono',monospace;">${record.hourly_price * 730:.2f}</strong>
         </div>
         """
+    elif record.data_status == "simulated":
+        badge = '<span class="badge-simulated">● SIMULATED</span>'
+        price_display = f"""
+        <div class="price-mono" style="color:#C084FC;">
+            ${record.hourly_price:.4f} <span class="price-unit">/ hr</span>
+        </div>
+        <div style="font-size:0.88rem; color:#CBD5E1; margin:6px 0 12px;">
+            Est. Monthly Run-Rate: <strong style="color:#C084FC; font-family:'JetBrains Mono',monospace;">${record.hourly_price * 730:.2f}</strong>
+        </div>
+        """
     elif record.data_status == "auth_required":
         badge = '<span class="badge-auth">● AUTH REQUIRED</span>'
         price_display = f"""
@@ -93,13 +103,14 @@ def render_cost_comparison_chart(pricing_records: List[CloudPricingRecord]) -> g
     """Create a high-density Plotly horizontal bar chart with dark transparent background."""
     data = []
     for r in pricing_records:
-        if r.data_status == "valid":
+        if r.data_status in ["valid", "simulated"] and r.hourly_price > 0:
+            status_tag = "Live" if r.data_status == "valid" else "Simulated"
             data.append({
                 "Provider": r.provider.upper(),
                 "Instance": r.instance_type,
                 "Hourly ($)": r.hourly_price,
                 "Monthly ($)": round(r.hourly_price * 730, 2),
-                "Label": f"{r.provider.upper()} ({r.instance_type})"
+                "Label": f"{r.provider.upper()} ({r.instance_type}) [{'SIM' if r.data_status == 'simulated' else 'LIVE'}]"
             })
 
     fig = go.Figure()

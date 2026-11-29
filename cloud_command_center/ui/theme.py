@@ -119,6 +119,19 @@ def inject_custom_theme():
     }
 
     /* Semantic Status Badges */
+    .badge-simulated {
+        background: rgba(168, 85, 247, 0.15);
+        color: #C084FC;
+        border: 1px solid rgba(168, 85, 247, 0.35);
+        padding: 3px 10px;
+        border-radius: 20px;
+        font-size: 0.75rem;
+        font-weight: 600;
+        font-family: 'JetBrains Mono', monospace;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+    }
     .badge-live {
         background: rgba(16, 185, 129, 0.12);
         color: #34D399;

@@ -62,16 +62,20 @@ if "selected_tier" not in st.session_state:
 if "selected_region" not in st.session_state:
     st.session_state.selected_region = "us-east"
 
+if "simulation_mode" not in st.session_state:
+    st.session_state.simulation_mode = False
+
 # ════════════════════════════════════════════════════════════════════
 # 1. Top Command Header Bar & Global Controls
 # ════════════════════════════════════════════════════════════════════
-hdr_col1, hdr_col2, hdr_col3, hdr_col4 = st.columns([4, 2.5, 2.5, 1.8])
+hdr_col1, hdr_col2, hdr_col3, hdr_col4, hdr_col5 = st.columns([3.5, 2.3, 2.3, 1.4, 1.4])
 
 with hdr_col1:
-    st.markdown("""
+    mode_tag = "<span class='badge-simulated' style='margin-left:8px; font-size:0.65rem;'>● SIMULATION MODE</span>" if st.session_state.simulation_mode else "<span class='badge-live' style='margin-left:8px; font-size:0.65rem;'>● LIVE APIS</span>"
+    st.markdown(f"""
     <div style="padding-top:4px;">
-        <div style="font-size:1.35rem; font-weight:800; color:#F8FAFC; letter-spacing:-0.02em;">
-            ⚡ CLOUD COMMAND CENTER
+        <div style="font-size:1.35rem; font-weight:800; color:#F8FAFC; letter-spacing:-0.02em; display:flex; align-items:center;">
+            ⚡ CLOUD COMMAND CENTER {mode_tag}
         </div>
         <div style="font-size:0.78rem; font-family:'JetBrains Mono',monospace; color:#38BDF8;">
             MULTI-CLOUD FINOPS & QoS CONTROL ROOM
@@ -102,13 +106,54 @@ with hdr_col3:
     st.session_state.selected_region = selected_region
 
 with hdr_col4:
-    sync_clicked = st.button("🔄 Sync Rates", use_container_width=True, type="primary")
+    sync_clicked = st.button("🔄 Sync", use_container_width=True, type="primary")
+
+with hdr_col5:
+    sim_toggled = st.toggle("Sim Mode", value=st.session_state.simulation_mode, key="sim_mode_toggle", help="Toggle between live cloud pricing and transparent simulated telemetry for AWS/Azure/GCP")
+    if sim_toggled != st.session_state.simulation_mode:
+        st.session_state.simulation_mode = sim_toggled
+        st.rerun()
+
+# If simulation mode is active, display a sub-toolbar for fault injection and failure simulation
+if st.session_state.simulation_mode:
+    st.markdown("""
+    <div style="background:rgba(168,85,247,0.08); border:1px solid rgba(168,85,247,0.25); border-radius:10px; padding:10px 16px; margin-bottom:14px; display:flex; justify-content:space-between; align-items:center;">
+        <div style="font-size:0.82rem; color:#E9D5FF;">
+            🧪 <strong>SIMULATION LAB ACTIVE:</strong> AWS, Azure, and GCP metrics are deterministically simulated. Tagged <code>data_status = 'simulated'</code>.
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    sb_c1, sb_c2, sb_c3, sb_c4, sb_c5 = st.columns([2.5, 2, 2, 2, 1.5])
+    with sb_c1:
+        sim_target = st.selectbox("Target Provider", ["aws", "azure", "gcp"], format_func=lambda x: x.upper(), key="sim_fault_target")
+    with sb_c2:
+        if st.button("⚡ Latency Spike (+120ms)", use_container_width=True):
+            st.session_state.pricing_collector.simulation_provider.inject_fault(sim_target, "latency_spike")
+            st.toast(f"⚡ Injected latency spike on {sim_target.upper()}", icon="⚡")
+            st.rerun()
+    with sb_c3:
+        if st.button("📉 Degrade (-5% Avail)", use_container_width=True):
+            st.session_state.pricing_collector.simulation_provider.inject_fault(sim_target, "degradation")
+            st.toast(f"📉 Injected degradation on {sim_target.upper()}", icon="📉")
+            st.rerun()
+    with sb_c4:
+        if st.button("🔴 Outage (Offline)", use_container_width=True):
+            st.session_state.pricing_collector.simulation_provider.inject_fault(sim_target, "outage")
+            st.toast(f"🔴 Injected outage on {sim_target.upper()}", icon="🔴")
+            st.rerun()
+    with sb_c5:
+        if st.button("🔄 Reset Faults", use_container_width=True):
+            st.session_state.pricing_collector.simulation_provider.clear_faults()
+            st.toast("🔄 Cleared simulation faults", icon="🔄")
+            st.rerun()
 
 # Fetch current pricing records for selected tier & region
 pricing_records = st.session_state.pricing_collector.collect_comparable_pricing(
     tier_key=st.session_state.selected_tier,
     macro_region=st.session_state.selected_region,
-    operating_system="Linux"
+    operating_system="Linux",
+    simulation_mode=st.session_state.simulation_mode
 )
 
 # ════════════════════════════════════════════════════════════════════
@@ -126,16 +171,24 @@ tab_deck, tab_qos, tab_diag, tab_audit = st.tabs([
 # ════════════════════════════════════════════════════════════════════
 with tab_deck:
     # Row 1: KPI Strip (4 compact cards)
-    valid_records = [r for r in pricing_records if r.data_status == "valid"]
+    valid_records = [r for r in pricing_records if r.data_status in ["valid", "simulated"] and r.hourly_price > 0]
     kpi1, kpi2, kpi3, kpi4 = st.columns(4)
 
     with kpi1:
-        render_kpi_card(
-            label="Live Connectors",
-            value=f"{len(valid_records)} / 3",
-            subtext="Azure Live | AWS/GCP Ready",
-            badge="<span class='badge-live'>● ACTIVE</span>" if valid_records else "<span class='badge-auth'>● PENDING AUTH</span>"
-        )
+        if st.session_state.simulation_mode:
+            render_kpi_card(
+                label="Simulated Connectors",
+                value=f"{len(valid_records)} / 3",
+                subtext="Deterministic Telemetry",
+                badge="<span class='badge-simulated'>● SIMULATED</span>"
+            )
+        else:
+            render_kpi_card(
+                label="Live Connectors",
+                value=f"{len(valid_records)} / 3",
+                subtext="Azure Live | AWS/GCP Ready",
+                badge="<span class='badge-live'>● ACTIVE</span>" if valid_records else "<span class='badge-auth'>● PENDING AUTH</span>"
+            )
     with kpi2:
         if valid_records:
             cheapest = min(valid_records, key=lambda x: x.hourly_price)
@@ -280,8 +333,29 @@ with tab_qos:
 
         # Prepare candidates for QoS Engine
         candidates = []
+        sim_telemetry = st.session_state.pricing_collector.simulation_provider.get_simulated_telemetry(st.session_state.selected_region)
+
         for r in pricing_records:
-            if sandbox_mode:
+            if st.session_state.simulation_mode:
+                # In simulation mode, use simulated telemetry and prices from simulation_provider
+                tel = sim_telemetry.get(r.provider, {"latency_ms": 40.0, "availability_pct": 99.9, "reliability_pct": 99.0})
+                if tel.get("is_outage", False):
+                    # Outage provider has 0 availability / invalid cost
+                    metrics = {}
+                else:
+                    metrics = {
+                        "latency_ms": tel["latency_ms"],
+                        "hourly_cost": r.hourly_price,
+                        "availability_pct": tel["availability_pct"],
+                        "reliability_pct": tel["reliability_pct"],
+                    }
+                candidates.append({
+                    "provider_id": r.provider,
+                    "name": r.provider.upper(),
+                    "region": r.region,
+                    "metrics": metrics
+                })
+            elif sandbox_mode:
                 # In sandbox mode, inject test latency & availability so user can explore math
                 sim_cost = r.hourly_price if r.data_status == "valid" else (0.0832 if r.provider == "aws" else 0.0670)
                 candidates.append({
@@ -296,7 +370,7 @@ with tab_qos:
                     }
                 })
             else:
-                # In strict mode, only pass real live data
+                # In strict live mode, only pass real live data
                 metrics = {}
                 if r.data_status == "valid":
                     metrics["hourly_cost"] = r.hourly_price

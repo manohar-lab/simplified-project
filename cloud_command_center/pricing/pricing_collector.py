@@ -20,6 +20,7 @@ from cloud_command_center.database.db import DatabaseManager
 from cloud_command_center.providers.aws_provider import AWSProvider
 from cloud_command_center.providers.azure_provider import AzureProvider
 from cloud_command_center.providers.gcp_provider import GCPProvider
+from cloud_command_center.simulation_provider import SimulationProvider
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +75,7 @@ class PricingCollector:
             "azure": AzureProvider(),
             "gcp": GCPProvider(),
         }
+        self.simulation_provider = SimulationProvider()
         # In-memory short-term cache: key = (provider, region, instance_type) -> (record, timestamp)
         self._cache: Dict[tuple, tuple] = {}
         self.cache_ttl_seconds = 3600  # 1 hour cache
@@ -82,12 +84,23 @@ class PricingCollector:
         self,
         tier_key: str = "tier_2vcpu_8gb",
         macro_region: str = "us-east",
-        operating_system: str = "Linux"
+        operating_system: str = "Linux",
+        simulation_mode: bool = False
     ) -> List[CloudPricingRecord]:
         """
         Collect real pricing for comparable instances across all 3 providers
         under identical hardware specifications, region, and operating system.
+        If simulation_mode is True, fetches deterministic simulated rates tagged 'simulated'.
         """
+        if simulation_mode:
+            records = self.simulation_provider.get_simulated_pricing_records(
+                tier_key=tier_key,
+                macro_region=macro_region,
+                operating_system=operating_system
+            )
+            self.db.save_pricing_records(records)
+            return records
+
         tier = COMPARABLE_TIERS.get(tier_key, COMPARABLE_TIERS["tier_2vcpu_8gb"])
         reg_map = REGION_EQUIVALENCE.get(macro_region, REGION_EQUIVALENCE["us-east"])
 

@@ -70,31 +70,22 @@ The platform maintains persistent SQLite storage (`cloud_command_center.db`):
 - `performance_metrics`: Stores round-trip latency and uptime measurements.
 - `recommendations`: Historical audit trail of all generated QoS rankings with weight snapshots and explanation text.
 
-## 5. Real Cloud Provider Pricing Integration (Phase 2)
+## 5. Real Cloud Provider Pricing Integration & Simulation Mode
 
-### Integrated APIs:
-1. **Microsoft Azure:**
-   - **API:** Official Azure Retail Prices REST API (`https://prices.azure.com/api/retail/prices`).
-   - **Authentication:** None required (Public REST endpoint).
-   - **Verification:** Successfully tested against live production Azure API.
-   - **Sample Live On-Demand Rates:**
-     - `Standard_D2s_v5` (2 vCPU, 8 GB RAM, Linux, East US): **$0.0960 / hour**.
-     - `Standard_D4s_v5` (4 vCPU, 16 GB RAM, Linux, East US): **$0.1920 / hour**.
+### Integrated Modes:
+1. **Live Cloud API Mode (Default):**
+   - **Microsoft Azure:** Official Azure Retail Prices REST API (`https://prices.azure.com/api/retail/prices`) queried live without API keys.
+   - **AWS & GCP:** Queried via official APIs when credentials exist in `.env`; otherwise flagged honestly with `data_status = 'auth_required'`. Never fabricates prices in live mode.
 
-2. **Amazon Web Services (AWS):**
-   - **API:** AWS Price List Query API (`pricing` client via Boto3) & AWS Region Index.
-   - **Authentication:** Requires `AWS_ACCESS_KEY_ID` & `AWS_SECRET_ACCESS_KEY` in `.env`.
-   - **Status:** Integrated. When credentials are not present, connector honestly reports `data_status: auth_required` without fabricating fallback prices.
-
-3. **Google Cloud Platform (GCP):**
-   - **API:** Google Cloud Billing Catalog API (`https://cloudbilling.googleapis.com/v1/services/6F81-5844-456A/skus`).
-   - **Authentication:** Requires `GCP_API_KEY` (with Cloud Billing API enabled) or `GOOGLE_APPLICATION_CREDENTIALS`.
-   - **Status:** Integrated. When credentials are not present, connector reports `data_status: auth_required` without fabricating fallback prices.
-
-### Standardized Comparable Compute Tiers:
-- **General Purpose 2 vCPU, 8 GB:** AWS `t3.large` | Azure `Standard_D2s_v5` | GCP `e2-standard-2`
-- **General Purpose 4 vCPU, 16 GB:** AWS `m5.xlarge` | Azure `Standard_D4s_v5` | GCP `e2-standard-4`
-- **Burstable 2 vCPU, 4 GB:** AWS `t3.medium` | Azure `Standard_B2s` | GCP `e2-medium`
+2. **Simulation Mode (Demonstration & Offline Lab):**
+   - Toggle **"Sim Mode"** in the top command header to enable deterministic telemetry across AWS, Azure, and GCP.
+   - All records are strictly tagged with `data_status = 'simulated'` and `source = 'simulation_engine'`.
+   - Displays a distinctive purple `● SIMULATED` badge on all cards and tables.
+   - **Fault Injection Console:** Test live failure and reselection scenarios with one-click:
+     - ⚡ Latency Spike (+120ms)
+     - 📉 Degradation (-5% Availability)
+     - 🔴 Outage (Marks provider offline and reselects next-best alternative)
+     - 🔄 Reset Faults (Restores baseline values)
 
 ---
 
