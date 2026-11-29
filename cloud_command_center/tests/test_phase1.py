@@ -33,7 +33,10 @@ def test_provider_skeletons_interface():
 
 def test_unconnected_providers_report_no_fake_data():
     aws = AWSProvider()
-    assert aws.fetch_pricing("us-east-1", "t3.medium") is None
+    pricing = aws.fetch_pricing("us-east-1", "t3.medium")
+    # Verify no fake price is returned (hourly_price == 0.0 and data_status indicates auth_required/unavailable)
+    assert pricing.hourly_price == 0.0
+    assert pricing.data_status in ["auth_required", "unavailable"]
     assert aws.get_compute_instances("us-east-1") == []
 
 # -----------------------------------------------------------------------------

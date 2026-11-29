@@ -9,7 +9,7 @@ import os
 from typing import Optional, List, Dict, Any
 from cloud_command_center.config.settings import DATABASE_PATH
 from cloud_command_center.database.models import (
-    ProviderInfo, PricingSnapshot, PerformanceMetric, RecommendationRecord
+    ProviderInfo, CloudPricingRecord, PerformanceMetric, RecommendationRecord
 )
 from cloud_command_center.utils.timestamps import get_utc_iso
 
@@ -43,19 +43,25 @@ class DatabaseManager:
             )
             """)
 
-            # Pricing snapshots
+            # Standardized real cloud pricing snapshots
             cursor.execute("""
             CREATE TABLE IF NOT EXISTS pricing_snapshots (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                provider_id TEXT NOT NULL,
-                region TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                service_name TEXT NOT NULL,
                 instance_type TEXT NOT NULL,
-                v_cpu INTEGER,
-                memory_gb REAL,
-                hourly_cost REAL NOT NULL,
+                region TEXT NOT NULL,
+                v_cpu INTEGER NOT NULL,
+                memory_gb REAL NOT NULL,
+                hourly_price REAL NOT NULL,
                 currency TEXT DEFAULT 'USD',
-                collected_at TEXT NOT NULL,
-                FOREIGN KEY (provider_id) REFERENCES providers (provider_id)
+                pricing_model TEXT DEFAULT 'OnDemand',
+                operating_system TEXT DEFAULT 'Linux',
+                source TEXT NOT NULL,
+                fetched_at TEXT NOT NULL,
+                data_status TEXT NOT NULL,
+                error_message TEXT,
+                UNIQUE(provider, region, instance_type, pricing_model) ON CONFLICT REPLACE
             )
             """)
 
@@ -95,9 +101,9 @@ class DatabaseManager:
             cursor.execute("SELECT COUNT(*) FROM providers")
             if cursor.fetchone()[0] == 0:
                 initial_providers = [
-                    ("aws", "Amazon Web Services", "disconnected", "AWS Pricing API (Public)", None, "Not configured. Awaiting API integration.", "us-east-1,us-west-2,eu-west-1"),
-                    ("azure", "Microsoft Azure", "disconnected", "Azure Retail Prices API", None, "Not configured. Awaiting API integration.", "eastus,westus2,westeurope"),
-                    ("gcp", "Google Cloud Platform", "disconnected", "Google Cloud Billing Catalog API", None, "Not configured. Awaiting API integration.", "us-central1,us-east1,europe-west1"),
+                    ("aws", "Amazon Web Services", "disconnected", "AWS Price List API", None, "Awaiting query execution.", "us-east-1,us-east-2,us-west-1,us-west-2,eu-west-1"),
+                    ("azure", "Microsoft Azure", "disconnected", "Azure Retail Prices REST API", None, "Awaiting query execution.", "eastus,eastus2,westus,westus2,westeurope"),
+                    ("gcp", "Google Cloud Platform", "disconnected", "Google Cloud Billing Catalog API", None, "Requires GCP API credentials.", "us-central1,us-east1,europe-west1"),
                 ]
                 cursor.executemany(
                     "INSERT INTO providers VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -122,6 +128,46 @@ class DatabaseManager:
             WHERE provider_id = ?
             """, (status, last_updated or get_utc_iso(), error_details, provider_id))
             conn.commit()
+
+    def save_pricing_record(self, record: CloudPricingRecord):
+        """Insert or replace a pricing record."""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+            INSERT INTO pricing_snapshots (
+                provider, service_name, instance_type, region,
+                v_cpu, memory_gb, hourly_price, currency,
+                pricing_model, operating_system, source, fetched_at,
+                data_status, error_message
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                record.provider, record.service_name, record.instance_type, record.region,
+                record.v_cpu, record.memory_gb, record.hourly_price, record.currency,
+                record.pricing_model, record.operating_system, record.source,
+                record.fetched_at or get_utc_iso(), record.data_status, record.error_message
+            ))
+            conn.commit()
+
+    def save_pricing_records(self, records: List[CloudPricingRecord]):
+        """Bulk save pricing records."""
+        for r in records:
+            self.save_pricing_record(r)
+
+    def get_pricing_records(self, provider: Optional[str] = None, region: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Query stored pricing records."""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            query = "SELECT * FROM pricing_snapshots WHERE 1=1"
+            params = []
+            if provider:
+                query += " AND provider = ?"
+                params.append(provider)
+            if region:
+                query += " AND region = ?"
+                params.append(region)
+            query += " ORDER BY provider, instance_type"
+            cursor.execute(query, params)
+            return [dict(row) for row in cursor.fetchall()]
 
     def insert_recommendation(self, record: RecommendationRecord):
         """Save a recommendation run to history."""
