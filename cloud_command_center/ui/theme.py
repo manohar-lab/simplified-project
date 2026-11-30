@@ -11,9 +11,20 @@ Custom CSS injection for high-density "FinOps & Cloud QoS Control Room" design:
 
 import streamlit as st
 
+def render_html(html_str: str):
+    """
+    Render custom HTML safely using st.html() when available,
+    falling back to st.markdown(html_str, unsafe_allow_html=True) on older Streamlit versions.
+    Ensures raw HTML is never shown as escaped text.
+    """
+    if hasattr(st, "html"):
+        st.html(html_str)
+    else:
+        st.markdown(html_str, unsafe_allow_html=True)
+
 def inject_custom_theme():
     """Inject global CSS rules to apply custom FinOps control room theme."""
-    st.markdown("""
+    render_html("""
     <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
 
@@ -228,4 +239,4 @@ def inject_custom_theme():
         transition: all 0.15s ease;
     }
     </style>
-    """, unsafe_allow_html=True)
+    """)

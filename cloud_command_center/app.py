@@ -18,7 +18,7 @@ import streamlit as st
 import pandas as pd
 from typing import Dict, Any, List
 
-from cloud_command_center.ui.theme import inject_custom_theme
+from cloud_command_center.ui.theme import inject_custom_theme, render_html
 from cloud_command_center.ui.components import (
     render_kpi_card, render_provider_card, render_cost_comparison_chart, render_qos_breakdown_chart
 )
@@ -72,7 +72,7 @@ hdr_col1, hdr_col2, hdr_col3, hdr_col4, hdr_col5 = st.columns([3.5, 2.3, 2.3, 1.
 
 with hdr_col1:
     mode_tag = "<span class='badge-simulated' style='margin-left:8px; font-size:0.65rem;'>● SIMULATION MODE</span>" if st.session_state.simulation_mode else "<span class='badge-live' style='margin-left:8px; font-size:0.65rem;'>● LIVE APIS</span>"
-    st.markdown(f"""
+    render_html(f"""
     <div style="padding-top:4px;">
         <div style="font-size:1.35rem; font-weight:800; color:#F8FAFC; letter-spacing:-0.02em; display:flex; align-items:center;">
             ⚡ CLOUD COMMAND CENTER {mode_tag}
@@ -81,7 +81,7 @@ with hdr_col1:
             MULTI-CLOUD FINOPS & QoS CONTROL ROOM
         </div>
     </div>
-    """, unsafe_allow_html=True)
+    """)
 
 with hdr_col2:
     selected_tier = st.selectbox(
@@ -116,13 +116,13 @@ with hdr_col5:
 
 # If simulation mode is active, display a sub-toolbar for fault injection and failure simulation
 if st.session_state.simulation_mode:
-    st.markdown("""
+    render_html("""
     <div style="background:rgba(168,85,247,0.08); border:1px solid rgba(168,85,247,0.25); border-radius:10px; padding:10px 16px; margin-bottom:14px; display:flex; justify-content:space-between; align-items:center;">
         <div style="font-size:0.82rem; color:#E9D5FF;">
             🧪 <strong>SIMULATION LAB ACTIVE:</strong> AWS, Azure, and GCP metrics are deterministically simulated. Tagged <code>data_status = 'simulated'</code>.
         </div>
     </div>
-    """, unsafe_allow_html=True)
+    """)
 
     sb_c1, sb_c2, sb_c3, sb_c4, sb_c5 = st.columns([2.5, 2, 2, 2, 1.5])
     with sb_c1:
@@ -229,13 +229,13 @@ with tab_deck:
             badge="<span class='badge-live'>● TOP RANK</span>" if valid_records else "<span class='badge-auth'>● TELEMETRY REQUIRED</span>"
         )
 
-    st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
+    render_html("<div style='height:12px;'></div>")
 
     # Row 2: Main Bento Split (65% Left / 35% Right)
     bento_left, bento_right = st.columns([65, 35])
 
     with bento_left:
-        st.markdown(f"""
+        render_html(f"""
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
             <div style="font-size:0.95rem; font-weight:700; color:#F1F5F9; text-transform:uppercase; letter-spacing:0.04em;">
                 Comparative Compute Tier: <span style="color:#38BDF8;">{COMPARABLE_TIERS[st.session_state.selected_tier]['label']}</span>
@@ -244,7 +244,7 @@ with tab_deck:
                 Region: {st.session_state.selected_region.upper()} | OS: Linux
             </div>
         </div>
-        """, unsafe_allow_html=True)
+        """)
 
         card_cols = st.columns(3)
         for idx, rec in enumerate(pricing_records):
@@ -252,11 +252,11 @@ with tab_deck:
                 render_provider_card(rec, rank=idx+1)
 
     with bento_right:
-        st.markdown("""
+        render_html("""
         <div style="font-size:0.95rem; font-weight:700; color:#F1F5F9; text-transform:uppercase; letter-spacing:0.04em; margin-bottom:10px;">
             FinOps Cost Distribution
         </div>
-        """, unsafe_allow_html=True)
+        """)
         chart_fig = render_cost_comparison_chart(pricing_records)
         st.plotly_chart(chart_fig, use_container_width=True)
 
@@ -305,14 +305,14 @@ with tab_qos:
         norm_weights = validate_weights({"latency": w_l, "availability": w_a, "cost": w_c, "reliability": w_r})
         st.session_state.qos_weights = norm_weights
 
-        st.markdown(f"""
+        render_html(f"""
         <div style="background:#111827; border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:12px; margin-top:8px;">
             <div style="font-size:0.75rem; color:#94A3B8; text-transform:uppercase;">Normalized Effective Weights:</div>
             <div style="font-family:'JetBrains Mono',monospace; font-size:0.85rem; color:#34D399; margin-top:4px;">
                 wL: {norm_weights['latency']:.2f} | wA: {norm_weights['availability']:.2f} | wC: {norm_weights['cost']:.2f} | wR: {norm_weights['reliability']:.2f} (Sum: 1.00)
             </div>
         </div>
-        """, unsafe_allow_html=True)
+        """)
 
         st.markdown("---")
         sandbox_mode = st.toggle("🧪 Enable Telemetry Sandbox Mode", value=False, help="Provide simulated test telemetry for unauthenticated providers to preview rankings")
@@ -389,7 +389,7 @@ with tab_qos:
 
         if summary["top_choice"]:
             top = summary["top_choice"]
-            st.markdown(f"""
+            render_html(f"""
             <div style="background:rgba(16,185,129,0.08); border:1px solid rgba(16,185,129,0.25); border-radius:10px; padding:16px; margin:12px 0;">
                 <div style="font-size:0.75rem; text-transform:uppercase; color:#34D399; font-weight:700;">🏆 Recommendation Decision</div>
                 <div style="font-size:1.15rem; font-weight:700; color:#F8FAFC; margin-top:2px;">
@@ -399,7 +399,7 @@ with tab_qos:
                     Winning Margin: ΔQ = <strong>{summary['margin']:.4f}</strong> | Eligible Candidates: {summary['eligible_count']}
                 </div>
             </div>
-            """, unsafe_allow_html=True)
+            """)
             
             if st.button("💾 Save Recommendation to SQLite Audit Log", use_container_width=True):
                 rec_record = RecommendationRecord(
@@ -417,7 +417,7 @@ with tab_qos:
                 st.session_state.db.insert_recommendation(rec_record)
                 st.toast("✅ Recommendation successfully recorded in audit log!", icon="✅")
         else:
-            st.markdown(f"""
+            render_html(f"""
             <div style="background:rgba(244,63,94,0.08); border:1px solid rgba(244,63,94,0.25); border-radius:10px; padding:16px; margin:12px 0;">
                 <div style="font-size:0.75rem; text-transform:uppercase; color:#FB7185; font-weight:700;">⚠️ Telemetry Incomplete</div>
                 <div style="font-size:0.88rem; color:#CBD5E1; margin-top:4px;">
@@ -427,7 +427,7 @@ with tab_qos:
                     Tip: Enable <strong>'Telemetry Sandbox Mode'</strong> on the left to preview multi-attribute ranking with test values.
                 </div>
             </div>
-            """, unsafe_allow_html=True)
+            """)
 
 # ════════════════════════════════════════════════════════════════════
 # Workspace 3: Diagnostics & Credentials
@@ -444,7 +444,7 @@ with tab_diag:
                 else "<span class='badge-auth'>● PENDING AUTH</span>" if summary["status"] == "pending"
                 else "<span class='badge-error'>● DISCONNECTED</span>"
             )
-            st.markdown(f"""
+            render_html(f"""
             <div class="bento-card">
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
                     <div style="font-size:1.1rem; font-weight:700; color:#F8FAFC;">{summary['name']}</div>
@@ -464,7 +464,7 @@ with tab_diag:
                     Supported Regions: {len(summary['available_regions'])} regions
                 </div>
             </div>
-            """, unsafe_allow_html=True)
+            """)
 
     st.markdown("---")
     st.markdown("#### 🔑 Environment Variables Setup Guidance")

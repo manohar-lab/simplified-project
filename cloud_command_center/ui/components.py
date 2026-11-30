@@ -14,19 +14,20 @@ import plotly.express as px
 import plotly.graph_objects as go
 from typing import Dict, Any, List, Optional
 
+from cloud_command_center.ui.theme import render_html
 from cloud_command_center.database.models import CloudPricingRecord
 
 def render_kpi_card(label: str, value: str, subtext: str, badge: Optional[str] = None):
     """Render a single compact metric card for the top Bento row."""
     badge_html = f"<div style='margin-top:6px;'>{badge}</div>" if badge else ""
-    st.markdown(f"""
+    render_html(f"""
     <div class="kpi-card">
         <div class="kpi-label">{label}</div>
         <div class="kpi-value">{value}</div>
         <div class="kpi-sub">{subtext}</div>
         {badge_html}
     </div>
-    """, unsafe_allow_html=True)
+    """)
 
 def render_provider_card(record: CloudPricingRecord, rank: Optional[int] = None):
     """Render a single cloud provider Bento card."""
@@ -73,7 +74,7 @@ def render_provider_card(record: CloudPricingRecord, rank: Optional[int] = None)
         </div>
         """
 
-    st.markdown(f"""
+    render_html(f"""
     <div class="bento-card">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
             <div style="font-size:1.1rem; font-weight:700; color:#F8FAFC;">
@@ -97,7 +98,7 @@ def render_provider_card(record: CloudPricingRecord, rank: Optional[int] = None)
             Source: {record.source}
         </div>
     </div>
-    """, unsafe_allow_html=True)
+    """)
 
 def render_cost_comparison_chart(pricing_records: List[CloudPricingRecord]) -> go.Figure:
     """Create a high-density Plotly horizontal bar chart with dark transparent background."""
