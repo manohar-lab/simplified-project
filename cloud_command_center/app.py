@@ -1,513 +1,776 @@
 """
-Cloud Command Center — Modern FinOps & Cloud QoS Control Room
-==============================================================
-Top horizontal navigation, Bento Grid overview, real-time QoS weight tuning,
-and direct SQLite audit persistence.
+Cloud Command Center — Dynamic Cloud Failure Detection & QoS-Aware Service Reselection
+========================================================================================
+Interactive Cloud Command Center dashboard matching the research paper benchmark architecture:
+- 5-Card System Overview (Total Services, Healthy, Degraded, Unavailable, Selected Service)
+- Dynamic Cloud Failure & Reselection Console with Real-Time Failover Visual Workflow
+- Current Service Recommendation with Benchmark Margins and Spider / Radar Chart
+- Multi-Attribute Selection Explanation
+- Full Service Registry Table
+- 6-Chart QoS Analytics Suite (Ranking, Health Donut, Latency, Availability, Reliability, Cost)
+- Candidate Ranking Leaderboard
+- Immutable Simulation Event History Table
 """
 
-import os
 import sys
+import time
 from pathlib import Path
 
-# Ensure project root is on sys.path regardless of execution cwd
+# Ensure project root and DynamicCloudQoS are on sys.path
 ROOT_DIR = Path(__file__).resolve().parent.parent
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
+DYNAMIC_DIR = ROOT_DIR / "DynamicCloudQoS"
+
+for p in [str(DYNAMIC_DIR), str(ROOT_DIR)]:
+    if p not in sys.path:
+        sys.path.insert(0, p)
 
 import streamlit as st
 import pandas as pd
-from typing import Dict, Any, List
+from datetime import datetime, timezone
 
-from cloud_command_center.ui.theme import inject_custom_theme, render_html
-from cloud_command_center.ui.components import (
-    render_kpi_card, render_provider_card, render_cost_comparison_chart, render_qos_breakdown_chart
+from service_registry import CloudService, get_baseline_services, get_all_categories, get_baseline_bounds
+from qos_evaluator import evaluate_all, evaluate_service, DEFAULT_WEIGHTS, validate_weights
+from recommendation_engine import recommend, RecommendationResult
+from failure_simulator import FailureSimulator
+from analytics import (
+    classify_health, health_summary,
+    qos_ranking_chart, latency_chart, availability_chart,
+    reliability_chart, health_distribution_chart, cost_chart,
+    normalized_scores_radar,
 )
-from cloud_command_center.config.settings import DEFAULT_QOS_WEIGHTS
-from cloud_command_center.pricing.pricing_collector import (
-    PricingCollector, COMPARABLE_TIERS, REGION_EQUIVALENCE
+from explainability import (
+    generate_explanation, build_comparison_table, build_event_history_table,
 )
-from cloud_command_center.database.db import DatabaseManager
-from cloud_command_center.database.models import RecommendationRecord
-from cloud_command_center.recommendation.qos_engine import QoSEngine
-from cloud_command_center.recommendation.ranking import generate_recommendation_summary
-from cloud_command_center.utils.data_validation import validate_weights
 
-# -----------------------------------------------------------------------------
-# Streamlit Page Setup & Custom Styling
-# -----------------------------------------------------------------------------
+# ════════════════════════════════════════════════════════════════════
+# Page Configuration
+# ════════════════════════════════════════════════════════════════════
 st.set_page_config(
-    page_title="Cloud Command Center // FinOps & QoS Control Room",
+    page_title="Cloud Command Center",
     page_icon="☁️",
     layout="wide",
-    initial_sidebar_state="collapsed",
+    initial_sidebar_state="expanded",
 )
 
-inject_custom_theme()
+# ════════════════════════════════════════════════════════════════════
+# Custom CSS — Dark Navy Theme (Exact PDF Match)
+# ════════════════════════════════════════════════════════════════════
+st.markdown("""
+<style>
+/* ---- Global Background & Text ---- */
+[data-testid="stAppViewContainer"] {
+    background: linear-gradient(180deg, #0B1120 0%, #0F172A 100%) !important;
+    color: #E2E8F0 !important;
+}
+[data-testid="stSidebar"] {
+    background: #0F172A !important;
+    border-right: 1px solid #1E293B !important;
+}
+[data-testid="stHeader"] { background: transparent !important; }
 
-# -----------------------------------------------------------------------------
+/* ---- KPI Metric Cards ---- */
+.metric-card {
+    background: linear-gradient(135deg, #1E293B 0%, #162032 100%);
+    border: 1px solid #334155;
+    border-radius: 12px;
+    padding: 16px 10px;
+    text-align: center;
+    min-height: 130px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.2);
+    transition: transform 0.2s, border-color 0.2s;
+}
+.metric-card:hover { transform: translateY(-2px); border-color: #22D3EE80; }
+.metric-card h3 { color: #94A3B8; font-size: 0.78rem; margin: 0 0 6px 0; text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; }
+.metric-card .value { color: #F1F5F9; font-size: 1.7rem; font-weight: 700; margin: 2px 0; line-height: 1.1; }
+.metric-card .service-title { color: #22D3EE; font-size: 0.95rem; font-weight: 700; margin: 4px 0; line-height: 1.25; word-break: break-word; text-align: center; max-width: 100%; }
+.metric-card .sub { color: #64748B; font-size: 0.72rem; margin-top: 4px; }
+
+/* ---- Sidebar button styles ---- */
+[data-testid="stSidebar"] [data-testid="stButton"] button {
+    border-radius: 8px;
+    font-weight: 600;
+    font-size: 0.85rem;
+    padding: 8px 12px;
+    transition: all 0.2s ease;
+}
+[data-testid="stSidebar"] [data-testid="stButton"] button:hover {
+    border-color: #22D3EE;
+    color: #22D3EE;
+}
+
+/* ---- Recommendation card ---- */
+.rec-card {
+    background: linear-gradient(135deg, #0F2A1B 0%, #132A18 100%);
+    border: 1px solid #22C55E40;
+    border-radius: 14px;
+    padding: 24px;
+    margin: 10px 0;
+}
+.rec-card h2 { color: #22D3EE; margin: 0 0 8px; }
+.rec-card .score { color: #10B981; font-size: 2rem; font-weight: 800; }
+
+/* ---- Warning card ---- */
+.warn-card {
+    background: linear-gradient(135deg, #2A1A0F 0%, #2A1810 100%);
+    border: 1px solid #EF444460;
+    border-radius: 14px;
+    padding: 24px;
+    margin: 10px 0;
+}
+.warn-card h2 { color: #EF4444; }
+
+/* ---- Status badges ---- */
+.badge-healthy { background: #10B981; color: #fff; padding: 3px 10px; border-radius: 20px; font-size: 0.75rem; }
+.badge-degraded { background: #F59E0B; color: #000; padding: 3px 10px; border-radius: 20px; font-size: 0.75rem; }
+.badge-unavailable { background: #EF4444; color: #fff; padding: 3px 10px; border-radius: 20px; font-size: 0.75rem; }
+
+/* ---- Section headers ---- */
+.section-header {
+    color: #E2E8F0;
+    font-size: 1.3rem;
+    font-weight: 600;
+    margin: 30px 0 15px;
+    padding-bottom: 8px;
+    border-bottom: 2px solid #22D3EE30;
+}
+
+/* ---- Table text colour fix ---- */
+[data-testid="stDataFrame"] { color: #E2E8F0; }
+
+/* ---- Workflow Flow Cards ---- */
+.workflow-box {
+    background: #0F172A;
+    border: 1px solid #1E293B;
+    border-radius: 14px;
+    padding: 20px;
+    margin: 15px 0 25px 0;
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
+}
+.flow-col {
+    border-radius: 10px;
+    padding: 16px;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+}
+.flow-col-before {
+    border: 1px solid #38BDF860;
+    background: linear-gradient(180deg, rgba(14, 165, 233, 0.08) 0%, rgba(30, 41, 59, 0.9) 100%);
+}
+.flow-col-failure {
+    border: 1px solid #EF444480;
+    background: linear-gradient(180deg, rgba(239, 68, 68, 0.14) 0%, rgba(30, 41, 59, 0.9) 100%);
+}
+.flow-col-after {
+    border: 1px solid #10B98180;
+    background: linear-gradient(180deg, rgba(16, 185, 129, 0.14) 0%, rgba(30, 41, 59, 0.9) 100%);
+}
+.flow-stage-title {
+    font-size: 0.78rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    margin-bottom: 8px;
+}
+.flow-svc-name {
+    font-size: 1.15rem;
+    font-weight: 700;
+    color: #F8FAFC;
+    margin: 2px 0 4px;
+}
+.flow-msg {
+    font-size: 0.8rem;
+    padding: 8px 10px;
+    border-radius: 6px;
+    margin-top: 10px;
+    line-height: 1.35;
+}
+
+/* Hide Streamlit branding */
+#MainMenu, footer, header { visibility: hidden; }
+</style>
+""", unsafe_allow_html=True)
+
+
+# ════════════════════════════════════════════════════════════════════
 # Session State Initialization
-# -----------------------------------------------------------------------------
-if "db" not in st.session_state:
-    st.session_state.db = DatabaseManager()
+# ════════════════════════════════════════════════════════════════════
 
-if "pricing_collector" not in st.session_state:
-    st.session_state.pricing_collector = PricingCollector(st.session_state.db)
+def _init_state():
+    if "category" not in st.session_state:
+        st.session_state.category = "Compute"
+    if "services" not in st.session_state:
+        st.session_state.services = get_baseline_services(st.session_state.category)
+    if "baselines" not in st.session_state:
+        st.session_state.baselines = get_baseline_services(st.session_state.category)
+    if "simulator" not in st.session_state:
+        st.session_state.simulator = FailureSimulator()
+    if "raw_weights" not in st.session_state:
+        st.session_state.raw_weights = dict(DEFAULT_WEIGHTS)
+    if "weights" not in st.session_state:
+        st.session_state.weights = dict(DEFAULT_WEIGHTS)
+    if "last_failover_event" not in st.session_state:
+        st.session_state.last_failover_event = None
 
-if "qos_weights" not in st.session_state:
-    st.session_state.qos_weights = dict(DEFAULT_QOS_WEIGHTS)
+_init_state()
 
-if "selected_tier" not in st.session_state:
-    st.session_state.selected_tier = "tier_2vcpu_8gb"
 
-if "selected_region" not in st.session_state:
-    st.session_state.selected_region = "us-east"
+def _switch_category(cat: str):
+    st.session_state.category = cat
+    st.session_state.services = get_baseline_services(cat)
+    st.session_state.baselines = get_baseline_services(cat)
+    st.session_state.simulator = FailureSimulator()
+    st.session_state.last_failover_event = None
+    if "sim_target" in st.session_state:
+        del st.session_state["sim_target"]
 
-if "simulation_mode" not in st.session_state:
-    st.session_state.simulation_mode = False
+
+def trigger_active_service_failure():
+    """Simulate an immediate failure of the currently active/recommended cloud service."""
+    curr_rec = recommend(st.session_state.services, st.session_state.category, st.session_state.weights)
+    if not curr_rec.selected_service:
+        st.warning("⚠️ No active healthy cloud service available to fail.")
+        return
+
+    target = curr_rec.selected_service
+    prev_name = target.name
+    prev_id = target.service_id
+    prev_score = curr_rec.selected_score
+
+    with st.spinner(f"🚨 Cloud service failure detected on {prev_name} ({prev_id})! Searching for an alternative..."):
+        time.sleep(0.35)
+
+    # Trigger outage on active service
+    evt = st.session_state.simulator.fail_active_service(target)
+
+    # Immediately recalculate QoS scores and reselect
+    new_rec = recommend(st.session_state.services, st.session_state.category, st.session_state.weights)
+    if new_rec.selected_service:
+        new_name = new_rec.selected_service.name
+        new_id = new_rec.selected_service.service_id
+        new_score = new_rec.selected_score
+        has_alt = True
+        msg = "Automatic service reselection completed successfully."
+        rec_summary = f"{new_name} (QoS: {new_score:.4f})"
+    else:
+        new_name = "None Available"
+        new_id = "N/A"
+        new_score = 0.0
+        has_alt = False
+        msg = "All candidate services in this category are offline. No alternative available."
+        rec_summary = "No Eligible Service"
+
+    evt.resulting_recommendation = rec_summary
+
+    st.session_state.last_failover_event = {
+        "previous_service": prev_name,
+        "previous_id": prev_id,
+        "previous_score": prev_score,
+        "failed_service": prev_name,
+        "failed_id": prev_id,
+        "new_service": new_name,
+        "new_id": new_id,
+        "new_score": new_score,
+        "message": msg,
+        "timestamp": evt.timestamp,
+        "has_alternative": has_alt,
+    }
+    st.toast(f"🔴 Failure simulated on {prev_name}. Auto-reselected {new_name}!", icon="⚡")
+    st.rerun()
+
+
+def trigger_restore_failed_service():
+    """Restore the most recently failed service to healthy status."""
+    failed = [s for s in st.session_state.services if s.status == "UNAVAILABLE"]
+    if not failed:
+        st.info("No failed services to restore.")
+        return
+
+    target = failed[-1]
+    evt = st.session_state.simulator.restore_service(target, st.session_state.baselines)
+    rec_after = recommend(st.session_state.services, st.session_state.category, st.session_state.weights)
+    rec_summary = f"{rec_after.selected_service.name} (QoS: {rec_after.selected_score:.4f})" if rec_after.selected_service else "No Eligible Service"
+    evt.resulting_recommendation = rec_summary
+
+    remaining_failed = [s for s in st.session_state.services if s.status == "UNAVAILABLE"]
+    if not remaining_failed:
+        st.session_state.last_failover_event = None
+
+    st.toast(f"🔧 Restored {target.name} to Healthy status", icon="🔧")
+    st.rerun()
+
+
+def trigger_reset_simulation():
+    """Restore all services to baseline state and clear failure state."""
+    st.session_state.simulator.reset_simulation(
+        st.session_state.services, st.session_state.category,
+        recommendation="NovaCompute Standard (0.8168)" if st.session_state.category == "Compute" else "NovaStore Premium"
+    )
+    st.session_state.last_failover_event = None
+    st.toast("🔄 Simulation reset to initial baseline", icon="🔄")
+    st.rerun()
+
 
 # ════════════════════════════════════════════════════════════════════
-# 1. Top Command Header Bar & Global Controls
+# SIDEBAR
 # ════════════════════════════════════════════════════════════════════
-hdr_col1, hdr_col2, hdr_col3, hdr_col4, hdr_col5 = st.columns([3.5, 2.3, 2.3, 1.4, 1.4])
 
-with hdr_col1:
-    mode_tag = "<span class='badge-simulated' style='margin-left:8px; font-size:0.65rem;'>● SIMULATION MODE</span>" if st.session_state.simulation_mode else "<span class='badge-live' style='margin-left:8px; font-size:0.65rem;'>● LIVE APIS</span>"
-    render_html(f"""
-    <div style="padding-top:4px;">
-        <div style="font-size:1.35rem; font-weight:800; color:#F8FAFC; letter-spacing:-0.02em; display:flex; align-items:center;">
-            ⚡ CLOUD COMMAND CENTER {mode_tag}
-        </div>
-        <div style="font-size:0.78rem; font-family:'JetBrains Mono',monospace; color:#38BDF8;">
-            MULTI-CLOUD FINOPS & QoS CONTROL ROOM
-        </div>
-    </div>
-    """)
+with st.sidebar:
+    st.markdown("## ☁️ Cloud Command Center")
+    st.caption("Dynamic Cloud Failure Detection & QoS-Aware Service Reselection")
+    st.markdown("---")
 
-with hdr_col2:
-    selected_tier = st.selectbox(
-        "Hardware Specification Tier",
-        options=list(COMPARABLE_TIERS.keys()),
-        format_func=lambda k: COMPARABLE_TIERS[k]["label"],
-        index=list(COMPARABLE_TIERS.keys()).index(st.session_state.selected_tier),
-        label_visibility="collapsed",
-        key="hdr_tier_select"
+    # Category selector
+    cat = st.selectbox(
+        "Service Category",
+        get_all_categories(),
+        index=get_all_categories().index(st.session_state.category),
+        key="cat_select"
     )
-    st.session_state.selected_tier = selected_tier
-
-with hdr_col3:
-    selected_region = st.selectbox(
-        "Benchmark Region",
-        options=list(REGION_EQUIVALENCE.keys()),
-        format_func=lambda x: {"us-east": "US East (N. Virginia / East US)", "us-west": "US West (Oregon / West US)", "europe-west": "Europe West (Ireland / Frankfurt)"}[x],
-        index=list(REGION_EQUIVALENCE.keys()).index(st.session_state.selected_region),
-        label_visibility="collapsed",
-        key="hdr_region_select"
-    )
-    st.session_state.selected_region = selected_region
-
-with hdr_col4:
-    sync_clicked = st.button("🔄 Sync", use_container_width=True, type="primary")
-
-with hdr_col5:
-    sim_toggled = st.toggle("Sim Mode", value=st.session_state.simulation_mode, key="sim_mode_toggle", help="Toggle between live cloud pricing and transparent simulated telemetry for AWS/Azure/GCP")
-    if sim_toggled != st.session_state.simulation_mode:
-        st.session_state.simulation_mode = sim_toggled
+    if cat != st.session_state.category:
+        _switch_category(cat)
         st.rerun()
 
-# If simulation mode is active, display a sub-toolbar for fault injection and failure simulation
-if st.session_state.simulation_mode:
-    render_html("""
-    <div style="background:rgba(168,85,247,0.08); border:1px solid rgba(168,85,247,0.25); border-radius:10px; padding:10px 16px; margin-bottom:14px; display:flex; justify-content:space-between; align-items:center;">
-        <div style="font-size:0.82rem; color:#E9D5FF;">
-            🧪 <strong>SIMULATION LAB ACTIVE:</strong> AWS, Azure, and GCP metrics are deterministically simulated. Tagged <code>data_status = 'simulated'</code>.
-        </div>
-    </div>
-    """)
+    st.markdown("---")
 
-    sb_c1, sb_c2, sb_c3, sb_c4, sb_c5 = st.columns([2.5, 2, 2, 2, 1.5])
-    with sb_c1:
-        sim_target = st.selectbox("Target Provider", ["aws", "azure", "gcp"], format_func=lambda x: x.upper(), key="sim_fault_target")
-    with sb_c2:
-        if st.button("⚡ Latency Spike (+120ms)", use_container_width=True):
-            st.session_state.pricing_collector.simulation_provider.inject_fault(sim_target, "latency_spike")
-            st.toast(f"⚡ Injected latency spike on {sim_target.upper()}", icon="⚡")
-            st.rerun()
-    with sb_c3:
-        if st.button("📉 Degrade (-5% Avail)", use_container_width=True):
-            st.session_state.pricing_collector.simulation_provider.inject_fault(sim_target, "degradation")
-            st.toast(f"📉 Injected degradation on {sim_target.upper()}", icon="📉")
-            st.rerun()
-    with sb_c4:
-        if st.button("🔴 Outage (Offline)", use_container_width=True):
-            st.session_state.pricing_collector.simulation_provider.inject_fault(sim_target, "outage")
-            st.toast(f"🔴 Injected outage on {sim_target.upper()}", icon="🔴")
-            st.rerun()
-    with sb_c5:
-        if st.button("🔄 Reset Faults", use_container_width=True):
-            st.session_state.pricing_collector.simulation_provider.clear_faults()
-            st.toast("🔄 Cleared simulation faults", icon="🔄")
-            st.rerun()
+    # QoS Weight Configuration
+    st.markdown("### ⚙️ QoS Weights Configuration")
+    st.caption("Adjust multi-attribute evaluation criteria (Benchmark sum: 1.00)")
 
-# Fetch current pricing records for selected tier & region
-pricing_records = st.session_state.pricing_collector.collect_comparable_pricing(
-    tier_key=st.session_state.selected_tier,
-    macro_region=st.session_state.selected_region,
-    operating_system="Linux",
-    simulation_mode=st.session_state.simulation_mode
-)
+    col_w1, col_w2 = st.columns(2)
+    with col_w1:
+        w_lat = st.slider("Latency (Cost)", 0.0, 1.0, float(st.session_state.raw_weights["latency"]), 0.05, key="slider_lat")
+        w_cost = st.slider("Cost (Cost)", 0.0, 1.0, float(st.session_state.raw_weights["cost"]), 0.05, key="slider_cost")
+    with col_w2:
+        w_avail = st.slider("Avail (Benefit)", 0.0, 1.0, float(st.session_state.raw_weights["availability"]), 0.05, key="slider_avail")
+        w_rel = st.slider("Reliab (Benefit)", 0.0, 1.0, float(st.session_state.raw_weights["reliability"]), 0.05, key="slider_rel")
 
-# ════════════════════════════════════════════════════════════════════
-# 2. Horizontal Navigation Tabs (4 Focused Workspaces)
-# ════════════════════════════════════════════════════════════════════
-tab_deck, tab_qos, tab_diag, tab_audit = st.tabs([
-    "🖥️ Command Deck (Bento Overview)",
-    "⚖️ QoS & Weight Simulator",
-    "🔌 Diagnostics & Credentials",
-    "📜 Audit Ledger (SQLite History)"
-])
+    st.session_state.raw_weights = {
+        "latency": w_lat, "cost": w_cost,
+        "availability": w_avail, "reliability": w_rel,
+    }
+    w_total = sum(st.session_state.raw_weights.values())
 
-# ════════════════════════════════════════════════════════════════════
-# Workspace 1: Command Deck (Bento Overview)
-# ════════════════════════════════════════════════════════════════════
-with tab_deck:
-    # Row 1: KPI Strip (4 compact cards)
-    valid_records = [r for r in pricing_records if r.data_status in ["valid", "simulated"] and r.hourly_price > 0]
-    kpi1, kpi2, kpi3, kpi4 = st.columns(4)
+    if w_total > 0:
+        st.session_state.weights = validate_weights(st.session_state.raw_weights)
+    else:
+        st.session_state.weights = dict(DEFAULT_WEIGHTS)
+        w_total = 1.0
 
-    with kpi1:
-        if st.session_state.simulation_mode:
-            render_kpi_card(
-                label="Simulated Connectors",
-                value=f"{len(valid_records)} / 3",
-                subtext="Deterministic Telemetry",
-                badge="<span class='badge-simulated'>● SIMULATED</span>"
-            )
-        else:
-            render_kpi_card(
-                label="Live Connectors",
-                value=f"{len(valid_records)} / 3",
-                subtext="Azure Live | AWS/GCP Ready",
-                badge="<span class='badge-live'>● ACTIVE</span>" if valid_records else "<span class='badge-auth'>● PENDING AUTH</span>"
-            )
-    with kpi2:
-        if valid_records:
-            cheapest = min(valid_records, key=lambda x: x.hourly_price)
-            render_kpi_card(
-                label="Lowest Hourly Rate",
-                value=f"${cheapest.hourly_price:.4f}",
-                subtext=f"{cheapest.provider.upper()} ({cheapest.instance_type})",
-                badge="<span class='badge-live'>● CHEAPEST SKU</span>"
-            )
-        else:
-            render_kpi_card(
-                label="Lowest Hourly Rate",
-                value="N/A",
-                subtext="Awaiting live rates",
-                badge="<span class='badge-auth'>● NO DATA</span>"
-            )
-    with kpi3:
-        if valid_records:
-            cheapest = min(valid_records, key=lambda x: x.hourly_price)
-            monthly_est = cheapest.hourly_price * 730
-            render_kpi_card(
-                label="Est. Monthly Run-Rate",
-                value=f"${monthly_est:.2f}",
-                subtext="Based on 730 hrs / month",
-                badge="<span class='badge-live'>● ON-DEMAND</span>"
-            )
-        else:
-            render_kpi_card(
-                label="Est. Monthly Run-Rate",
-                value="N/A",
-                subtext="Awaiting live rates"
-            )
-    with kpi4:
-        render_kpi_card(
-            label="QoS Leader",
-            value="Azure D2s_v5" if valid_records else "Awaiting Telemetry",
-            subtext="Score based on live cost & spec",
-            badge="<span class='badge-live'>● TOP RANK</span>" if valid_records else "<span class='badge-auth'>● TELEMETRY REQUIRED</span>"
+    eff = st.session_state.weights
+    if abs(w_total - 1.0) < 0.001:
+        st.markdown(
+            "<div style='font-size:0.8rem; color:#10B981; background:#064E3B40; border:1px solid #10B98150; padding:6px 10px; border-radius:6px; margin:4px 0 8px; text-align:center;'>"
+            "✅ <b>Weights Sum = 1.00 (Balanced Benchmark)</b></div>",
+            unsafe_allow_html=True
+        )
+    else:
+        st.markdown(
+            f"<div style='font-size:0.78rem; color:#F59E0B; background:#78350F30; border:1px solid #F59E0B50; padding:8px 10px; border-radius:6px; margin:4px 0 8px;'>"
+            f"⚠️ <b>Raw Sum = {w_total:.2f}</b> (Auto-Normalized for Scoring):<br>"
+            f"Lat: <b>{eff['latency']:.1%}</b> | Cost: <b>{eff['cost']:.1%}</b> | "
+            f"Avail: <b>{eff['availability']:.1%}</b> | Rel: <b>{eff['reliability']:.1%}</b>"
+            f"</div>",
+            unsafe_allow_html=True
         )
 
-    render_html("<div style='height:12px;'></div>")
+    def _reset_weights_cb():
+        st.session_state.raw_weights = dict(DEFAULT_WEIGHTS)
+        st.session_state.weights = dict(DEFAULT_WEIGHTS)
+        st.session_state.slider_lat = DEFAULT_WEIGHTS["latency"]
+        st.session_state.slider_cost = DEFAULT_WEIGHTS["cost"]
+        st.session_state.slider_avail = DEFAULT_WEIGHTS["availability"]
+        st.session_state.slider_rel = DEFAULT_WEIGHTS["reliability"]
 
-    # Row 2: Main Bento Split (65% Left / 35% Right)
-    bento_left, bento_right = st.columns([65, 35])
+    st.button("↺ Reset Weights to Benchmark (1.00)", use_container_width=True, key="btn_reset_weights", on_click=_reset_weights_cb)
 
-    with bento_left:
-        render_html(f"""
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-            <div style="font-size:0.95rem; font-weight:700; color:#F1F5F9; text-transform:uppercase; letter-spacing:0.04em;">
-                Comparative Compute Tier: <span style="color:#38BDF8;">{COMPARABLE_TIERS[st.session_state.selected_tier]['label']}</span>
-            </div>
-            <div style="font-size:0.78rem; color:#94A3B8; font-family:'JetBrains Mono',monospace;">
-                Region: {st.session_state.selected_region.upper()} | OS: Linux
-            </div>
-        </div>
-        """)
+    st.markdown("---")
 
-        card_cols = st.columns(3)
-        for idx, rec in enumerate(pricing_records):
-            with card_cols[idx]:
-                render_provider_card(rec, rank=idx+1)
+    # Simulation Controls
+    st.markdown("### ⚡ Failure Simulation Lab")
+    st.caption("One-click active cloud failure and autonomous reselection")
 
-    with bento_right:
-        render_html("""
-        <div style="font-size:0.95rem; font-weight:700; color:#F1F5F9; text-transform:uppercase; letter-spacing:0.04em; margin-bottom:10px;">
-            FinOps Cost Distribution
-        </div>
-        """)
-        chart_fig = render_cost_comparison_chart(pricing_records)
-        st.plotly_chart(chart_fig, use_container_width=True)
+    failed_svcs_sidebar = [s for s in st.session_state.services if s.status == "UNAVAILABLE"]
 
-    # Row 3: Collapsible Full-Width Spec & Provenance Matrix
-    with st.expander("📋 Full Compute Specification & Data Provenance Matrix", expanded=False):
-        df_matrix = pd.DataFrame([
-            {
-                "Provider": r.provider.upper(),
-                "Instance Type": r.instance_type,
-                "Region Code": r.region,
-                "vCPU": f"{r.v_cpu} Cores",
-                "Memory": f"{r.memory_gb} GB",
-                "Hourly Rate": f"${r.hourly_price:.4f}" if r.data_status == "valid" else "Awaiting Auth",
-                "Monthly (730h)": f"${r.hourly_price * 730:.2f}" if r.data_status == "valid" else "Awaiting Auth",
-                "Data Status": r.data_status.upper(),
-                "Source API": r.source,
-                "Last Sync": r.fetched_at or "N/A"
-            }
-            for r in pricing_records
-        ])
-        st.dataframe(df_matrix, use_container_width=True, hide_index=True)
+    if st.button("⚡ Simulate Cloud Failure", use_container_width=True, type="primary", key="sb_btn_fail",
+                 help="Automatically fails the active service and triggers QoS reselection"):
+        trigger_active_service_failure()
+
+    if failed_svcs_sidebar:
+        last_failed_name = failed_svcs_sidebar[-1].name
+        if st.button("🔧 Restore Failed Service", use_container_width=True, key="sb_btn_restore",
+                     help=f"Restore {last_failed_name} to Healthy status"):
+            trigger_restore_failed_service()
+    else:
+        st.button("🔧 Restore Failed Service", use_container_width=True, disabled=True, key="sb_btn_restore_dis",
+                  help="No failed services to restore")
+
+    if st.button("🔄 Reset Entire Simulation", use_container_width=True, key="sb_btn_reset",
+                 help="Restore all services to baseline state"):
+        trigger_reset_simulation()
+
 
 # ════════════════════════════════════════════════════════════════════
-# Workspace 2: QoS & Weight Simulator
+# MAIN DASHBOARD
 # ════════════════════════════════════════════════════════════════════
-with tab_qos:
-    st.markdown("""
-    <div style="margin-bottom:14px;">
-        <h3 style="margin:0; color:#F8FAFC; font-weight:700;">⚖️ Multi-Attribute QoS Weight Tuning & Simulator</h3>
-        <p style="margin:2px 0 0; color:#94A3B8; font-size:0.85rem;">
-            Evaluate candidate providers using: <code style="color:#38BDF8;">Q = wL·L + wA·A + wC·C + wR·R</code>.
-            Weights must sum to 1.00.
-        </p>
+
+services = st.session_state.services
+baselines = st.session_state.baselines
+weights = st.session_state.weights
+simulator: FailureSimulator = st.session_state.simulator
+
+# Compute recommendation
+rec: RecommendationResult = recommend(services, st.session_state.category, weights)
+
+# Health summary
+h_summary = health_summary(services, baselines)
+
+# ═══════════════════════════════════════════════════════════════════
+# SECTION A: Overview KPI Cards
+# ═══════════════════════════════════════════════════════════════════
+
+st.markdown('<div class="section-header">📊 System Overview</div>', unsafe_allow_html=True)
+
+kpi_cols = st.columns(5)
+
+with kpi_cols[0]:
+    st.markdown(f"""
+    <div class="metric-card">
+        <h3>Total Services</h3>
+        <div class="value">{len(services)}</div>
+        <div class="sub">{st.session_state.category} category</div>
+    </div>""", unsafe_allow_html=True)
+
+with kpi_cols[1]:
+    st.markdown(f"""
+    <div class="metric-card">
+        <h3>🟢 Healthy</h3>
+        <div class="value" style="color:#10B981">{h_summary['Healthy']}</div>
+        <div class="sub">Fully operational</div>
+    </div>""", unsafe_allow_html=True)
+
+with kpi_cols[2]:
+    st.markdown(f"""
+    <div class="metric-card">
+        <h3>🟡 Degraded</h3>
+        <div class="value" style="color:#F59E0B">{h_summary['Degraded']}</div>
+        <div class="sub">Performance reduced</div>
+    </div>""", unsafe_allow_html=True)
+
+with kpi_cols[3]:
+    st.markdown(f"""
+    <div class="metric-card">
+        <h3>🔴 Unavailable</h3>
+        <div class="value" style="color:#EF4444">{h_summary['Unavailable']}</div>
+        <div class="sub">Total outage</div>
+    </div>""", unsafe_allow_html=True)
+
+with kpi_cols[4]:
+    if rec.selected_service:
+        s_title = rec.selected_service.name
+        s_sub = f"ID: {rec.selected_service.service_id} | QoS: {rec.selected_score:.4f}"
+        s_color = "#22D3EE"
+    else:
+        s_title = "None Eligible"
+        s_sub = "All candidates offline"
+        s_color = "#EF4444"
+    st.markdown(f"""
+    <div class="metric-card">
+        <h3>✅ Selected Service</h3>
+        <div class="service-title" style="color:{s_color}">{s_title}</div>
+        <div class="sub">{s_sub}</div>
+    </div>""", unsafe_allow_html=True)
+
+
+# ═══════════════════════════════════════════════════════════════════
+# SECTION B: One-Click Cloud Failure & Automatic Reselection
+# ═══════════════════════════════════════════════════════════════════
+
+st.markdown('<div class="section-header">⚡ Dynamic Cloud Failure & Reselection Console</div>', unsafe_allow_html=True)
+
+failed_svcs_main = [s for s in services if s.status == "UNAVAILABLE"]
+action_col1, action_col2, action_col3 = st.columns([1.6, 1.2, 1.0])
+
+with action_col1:
+    if st.button("⚡ Simulate Cloud Failure", use_container_width=True, type="primary", key="main_btn_fail",
+                 help="Instantly simulate failure on the active cloud service and trigger real-time reselection"):
+        trigger_active_service_failure()
+
+with action_col2:
+    if failed_svcs_main:
+        last_failed_name = failed_svcs_main[-1].name
+        if st.button("🔧 Restore Failed Service", use_container_width=True, key="main_btn_restore",
+                     help=f"Restore {last_failed_name} to Healthy status"):
+            trigger_restore_failed_service()
+    else:
+        st.button("🔧 Restore Failed Service", use_container_width=True, disabled=True, key="main_btn_restore_dis",
+                  help="No failed services to restore")
+
+with action_col3:
+    if st.button("🔄 Reset Entire Simulation", use_container_width=True, key="main_btn_reset",
+                 help="Restore all services to original baseline values"):
+        trigger_reset_simulation()
+
+# Before-and-After Visual Workflow Display
+event = st.session_state.get("last_failover_event")
+
+if event:
+    st.markdown(f"""
+    <div class="workflow-box">
+        <div style="font-size:0.85rem; color:#94A3B8; margin-bottom:14px; display:flex; justify-content:space-between; align-items:center;">
+            <span><strong>REAL-TIME FAILOVER & RESELECTION LIFECYCLE</strong></span>
+            <span style="color:#64748B;">Audit Timestamp: {event['timestamp']}</span>
+        </div>
+    """, unsafe_allow_html=True)
+
+    c_prev, c_arr1, c_fail, c_arr2, c_new = st.columns([2.8, 0.4, 3.2, 0.4, 3.2])
+
+    with c_prev:
+        st.markdown(f"""
+        <div class="flow-col flow-col-before">
+            <div>
+                <div class="flow-stage-title" style="color:#38BDF8;">1. BEFORE FAILURE</div>
+                <div class="flow-svc-name">{event['previous_service']}</div>
+                <div style="color:#94A3B8; font-size:0.8rem; margin-bottom:6px;">ID: <code>{event['previous_id']}</code></div>
+            </div>
+            <div>
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px;">
+                    <span style="color:#CBD5E1; font-size:0.85rem;">QoS Score:</span>
+                    <span style="color:#38BDF8; font-size:1.15rem; font-weight:700;">{event['previous_score']:.4f}</span>
+                </div>
+                <div style="margin-top:6px;">
+                    <span class="badge-healthy">🟢 Healthy</span>
+                </div>
+                <div class="flow-msg" style="background:#0369A120; color:#BAE6FD; border:1px solid #0284C740;">
+                    Active cloud service handling workload prior to failure.
+                </div>
+            </div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    with c_arr1:
+        st.markdown('<div style="text-align:center; padding-top:60px; font-size:1.8rem; color:#EF4444;">➜</div>', unsafe_allow_html=True)
+
+    with c_fail:
+        st.markdown(f"""
+        <div class="flow-col flow-col-failure">
+            <div>
+                <div class="flow-stage-title" style="color:#F87171;">2. FAILURE DETECTED</div>
+                <div class="flow-svc-name">{event['failed_service']}</div>
+                <div style="color:#94A3B8; font-size:0.8rem; margin-bottom:6px;">ID: <code>{event['failed_id']}</code></div>
+            </div>
+            <div>
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px;">
+                    <span style="color:#CBD5E1; font-size:0.85rem;">Status:</span>
+                    <span style="color:#EF4444; font-size:1.15rem; font-weight:700;">FAILED</span>
+                </div>
+                <div style="margin-top:6px;">
+                    <span class="badge-unavailable">🔴 Failed</span>
+                </div>
+                <div class="flow-msg" style="background:#991B1B25; color:#FECACA; border:1px solid #DC262650;">
+                    ⚠️ Cloud service failure detected. Searching for an alternative...
+                </div>
+            </div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    with c_arr2:
+        st.markdown('<div style="text-align:center; padding-top:60px; font-size:1.8rem; color:#10B981;">➜</div>', unsafe_allow_html=True)
+
+    with c_new:
+        if event['has_alternative']:
+            badge_html = '<span class="badge-healthy">🟢 Healthy</span>'
+            score_html = f"<span style='color:#10B981; font-size:1.15rem; font-weight:700;'>{event['new_score']:.4f}</span>"
+            msg_style = "background:#065F4625; color:#A7F3D0; border:1px solid #05966950;"
+            msg_text = "✅ Automatic service reselection completed successfully."
+        else:
+            badge_html = '<span class="badge-unavailable">🔴 Failed / No Alternative</span>'
+            score_html = "<span style='color:#EF4444; font-size:1.15rem; font-weight:700;'>0.0000</span>"
+            msg_style = "background:#991B1B25; color:#FECACA; border:1px solid #DC262650;"
+            msg_text = "⚠️ All candidate services offline. No alternative available."
+
+        st.markdown(f"""
+        <div class="flow-col flow-col-after">
+            <div>
+                <div class="flow-stage-title" style="color:#34D399;">3. AFTER AUTOMATIC RESELECTION</div>
+                <div class="flow-svc-name">{event['new_service']}</div>
+                <div style="color:#94A3B8; font-size:0.8rem; margin-bottom:6px;">ID: <code>{event['new_id']}</code></div>
+            </div>
+            <div>
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px;">
+                    <span style="color:#CBD5E1; font-size:0.85rem;">QoS Score:</span>
+                    {score_html}
+                </div>
+                <div style="margin-top:6px;">
+                    {badge_html}
+                </div>
+                <div class="flow-msg" style="{msg_style}">
+                    {msg_text}
+                </div>
+            </div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    st.markdown("</div>", unsafe_allow_html=True)
+else:
+    active_name = rec.selected_service.name if rec.selected_service else "None"
+    active_id = rec.selected_service.service_id if rec.selected_service else "N/A"
+    st.markdown(f"""
+    <div style="background:linear-gradient(135deg, #0F172A 0%, #1E293B 100%); border:1px solid #334155; border-radius:12px; padding:16px 20px; margin:10px 0 20px;">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+            <div>
+                <div style="font-size:0.85rem; color:#38BDF8; font-weight:700; text-transform:uppercase; letter-spacing:0.05em; margin-bottom:4px;">
+                    Ready for Autonomous Failure & Reselection Demonstration
+                </div>
+                <div style="color:#94A3B8; font-size:0.88rem;">
+                    Currently Active Service: <strong style="color:#F1F5F9;">{active_name}</strong> (<code>{active_id}</code> | QoS: <strong>{rec.selected_score:.4f}</strong> | <span class="badge-healthy">🟢 Healthy</span>).
+                    Click <strong>'Simulate Cloud Failure'</strong> above or in the sidebar to simulate an immediate outage on the active service and observe autonomous reselection in real-time.
+                </div>
+            </div>
+        </div>
     </div>
     """, unsafe_allow_html=True)
 
-    qos_left, qos_right = st.columns([40, 60])
 
-    with qos_left:
-        st.markdown("#### Weight Priorities")
-        w_l = st.slider("Latency Weight (wL — Cost-Type)", 0.0, 1.0, float(st.session_state.qos_weights["latency"]), 0.05)
-        w_a = st.slider("Availability Weight (wA — Benefit-Type)", 0.0, 1.0, float(st.session_state.qos_weights["availability"]), 0.05)
-        w_c = st.slider("Cost Weight (wC — Cost-Type)", 0.0, 1.0, float(st.session_state.qos_weights["cost"]), 0.05)
-        w_r = st.slider("Reliability Weight (wR — Benefit-Type)", 0.0, 1.0, float(st.session_state.qos_weights["reliability"]), 0.05)
+# ═══════════════════════════════════════════════════════════════════
+# SECTION C: Recommendation Card & Radar Chart
+# ═══════════════════════════════════════════════════════════════════
 
-        norm_weights = validate_weights({"latency": w_l, "availability": w_a, "cost": w_c, "reliability": w_r})
-        st.session_state.qos_weights = norm_weights
+st.markdown('<div class="section-header">🎯 Current Service Recommendation</div>', unsafe_allow_html=True)
 
-        render_html(f"""
-        <div style="background:#111827; border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:12px; margin-top:8px;">
-            <div style="font-size:0.75rem; color:#94A3B8; text-transform:uppercase;">Normalized Effective Weights:</div>
-            <div style="font-family:'JetBrains Mono',monospace; font-size:0.85rem; color:#34D399; margin-top:4px;">
-                wL: {norm_weights['latency']:.2f} | wA: {norm_weights['availability']:.2f} | wC: {norm_weights['cost']:.2f} | wR: {norm_weights['reliability']:.2f} (Sum: 1.00)
-            </div>
-        </div>
-        """)
-
-        st.markdown("---")
-        sandbox_mode = st.toggle("🧪 Enable Telemetry Sandbox Mode", value=False, help="Provide simulated test telemetry for unauthenticated providers to preview rankings")
-
-        test_latency = 45.0
-        test_avail = 99.95
-        test_rel = 99.5
-        if sandbox_mode:
-            st.caption("Telemetry Sandbox Inputs (Applied to Providers)")
-            col_sb1, col_sb2 = st.columns(2)
-            with col_sb1:
-                test_latency = st.number_input("Test Latency (ms)", value=45.0, min_value=1.0, max_value=500.0)
-            with col_sb2:
-                test_avail = st.number_input("Test Availability (%)", value=99.95, min_value=90.0, max_value=100.0)
-
-    with qos_right:
-        engine = QoSEngine(weights=st.session_state.qos_weights)
-
-        # Prepare candidates for QoS Engine
-        candidates = []
-        sim_telemetry = st.session_state.pricing_collector.simulation_provider.get_simulated_telemetry(st.session_state.selected_region)
-
-        for r in pricing_records:
-            if st.session_state.simulation_mode:
-                # In simulation mode, use simulated telemetry and prices from simulation_provider
-                tel = sim_telemetry.get(r.provider, {"latency_ms": 40.0, "availability_pct": 99.9, "reliability_pct": 99.0})
-                if tel.get("is_outage", False):
-                    # Outage provider has 0 availability / invalid cost
-                    metrics = {}
-                else:
-                    metrics = {
-                        "latency_ms": tel["latency_ms"],
-                        "hourly_cost": r.hourly_price,
-                        "availability_pct": tel["availability_pct"],
-                        "reliability_pct": tel["reliability_pct"],
-                    }
-                candidates.append({
-                    "provider_id": r.provider,
-                    "name": r.provider.upper(),
-                    "region": r.region,
-                    "metrics": metrics
-                })
-            elif sandbox_mode:
-                # In sandbox mode, inject test latency & availability so user can explore math
-                sim_cost = r.hourly_price if r.data_status == "valid" else (0.0832 if r.provider == "aws" else 0.0670)
-                candidates.append({
-                    "provider_id": r.provider,
-                    "name": r.provider.upper(),
-                    "region": r.region,
-                    "metrics": {
-                        "latency_ms": test_latency + (10.0 if r.provider == "gcp" else 0.0),
-                        "hourly_cost": sim_cost,
-                        "availability_pct": test_avail,
-                        "reliability_pct": test_rel,
-                    }
-                })
-            else:
-                # In strict live mode, only pass real live data
-                metrics = {}
-                if r.data_status == "valid":
-                    metrics["hourly_cost"] = r.hourly_price
-                candidates.append({
-                    "provider_id": r.provider,
-                    "name": r.provider.upper(),
-                    "region": r.region,
-                    "metrics": metrics
-                })
-
-        eval_results = engine.evaluate_providers(candidates)
-        summary = generate_recommendation_summary(eval_results, engine.weights)
-
-        st.markdown("#### Leaderboard & Score Attribution")
-        st.plotly_chart(render_qos_breakdown_chart(eval_results, engine.weights), use_container_width=True)
-
-        if summary["top_choice"]:
-            top = summary["top_choice"]
-            render_html(f"""
-            <div style="background:rgba(16,185,129,0.08); border:1px solid rgba(16,185,129,0.25); border-radius:10px; padding:16px; margin:12px 0;">
-                <div style="font-size:0.75rem; text-transform:uppercase; color:#34D399; font-weight:700;">🏆 Recommendation Decision</div>
-                <div style="font-size:1.15rem; font-weight:700; color:#F8FAFC; margin-top:2px;">
-                    {top.name} Selected with Aggregate Utility Q = <span style="font-family:'JetBrains Mono',monospace; color:#38BDF8;">{top.aggregate_score:.4f}</span>
-                </div>
-                <div style="font-size:0.85rem; color:#CBD5E1; margin-top:4px;">
-                    Winning Margin: ΔQ = <strong>{summary['margin']:.4f}</strong> | Eligible Candidates: {summary['eligible_count']}
-                </div>
-            </div>
-            """)
-            
-            if st.button("💾 Save Recommendation to SQLite Audit Log", use_container_width=True):
-                rec_record = RecommendationRecord(
-                    selected_provider=top.provider_id,
-                    region=top.region,
-                    instance_type=COMPARABLE_TIERS[st.session_state.selected_tier]["instances"][top.provider_id],
-                    aggregate_score=top.aggregate_score,
-                    latency_score=top.normalized_scores["latency"],
-                    cost_score=top.normalized_scores["cost"],
-                    availability_score=top.normalized_scores["availability"],
-                    reliability_score=top.normalized_scores["reliability"],
-                    weights_json=str(engine.weights),
-                    explanation=summary["explanation"]
-                )
-                st.session_state.db.insert_recommendation(rec_record)
-                st.toast("✅ Recommendation successfully recorded in audit log!", icon="✅")
-        else:
-            render_html(f"""
-            <div style="background:rgba(244,63,94,0.08); border:1px solid rgba(244,63,94,0.25); border-radius:10px; padding:16px; margin:12px 0;">
-                <div style="font-size:0.75rem; text-transform:uppercase; color:#FB7185; font-weight:700;">⚠️ Telemetry Incomplete</div>
-                <div style="font-size:0.88rem; color:#CBD5E1; margin-top:4px;">
-                    {summary['explanation']}
-                </div>
-                <div style="font-size:0.8rem; color:#94A3B8; margin-top:6px;">
-                    Tip: Enable <strong>'Telemetry Sandbox Mode'</strong> on the left to preview multi-attribute ranking with test values.
-                </div>
-            </div>
-            """)
-
-# ════════════════════════════════════════════════════════════════════
-# Workspace 3: Diagnostics & Credentials
-# ════════════════════════════════════════════════════════════════════
-with tab_diag:
-    st.markdown("### 🔌 Cloud Provider Connectivity & Authentication Matrix")
-    diag_cols = st.columns(3)
-
-    for idx, (pid, provider) in enumerate(st.session_state.pricing_collector.providers.items()):
-        summary = provider.get_status_summary()
-        with diag_cols[idx]:
-            status_badge = (
-                "<span class='badge-live'>● CONNECTED</span>" if summary["status"] == "connected"
-                else "<span class='badge-auth'>● PENDING AUTH</span>" if summary["status"] == "pending"
-                else "<span class='badge-error'>● DISCONNECTED</span>"
+if rec.selected_service:
+    svc = rec.selected_service
+    r_col1, r_col2 = st.columns([2, 1])
+    with r_col1:
+        st.markdown(f"""
+        <div class="rec-card">
+            <h2>✅ {svc.name}</h2>
+            <p style="color:#94A3B8; margin:4px 0;">Service ID: <strong>{svc.service_id}</strong></p>
+            <div class="score">{rec.selected_score:.4f}</div>
+            <p style="color:#94A3B8; margin:4px 0;">Aggregate QoS Score</p>
+            <p style="color:#CBD5E1; margin:12px 0 0;">
+                Best Alternative: <strong>{rec.runner_up.name if rec.runner_up else 'N/A'}</strong>
+                {'(Score: ' + f'{rec.runner_up_score:.4f}' + ', Margin: ' + f'{rec.score_margin:.4f}' + ')' if rec.runner_up else ''}
+            </p>
+        </div>""", unsafe_allow_html=True)
+        if st.session_state.category == "Compute" and rec.selected_service.service_id == "SVC-C01":
+            st.markdown(
+                "<div style='font-size:0.8rem; color:#38BDF8; background:#0C4A6E30; border:1px solid #0284C750; padding:6px 12px; border-radius:6px; margin-top:8px;'>"
+                "🔬 <b>Research Paper Benchmark:</b> NovaCompute Standard (SVC-C01: <b>0.8168</b>) | "
+                "Aether Compute HighPerf (SVC-C02: <b>0.7937</b>) | Margin $\\Delta Q = 0.0231$</div>",
+                unsafe_allow_html=True
             )
-            render_html(f"""
-            <div class="bento-card">
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-                    <div style="font-size:1.1rem; font-weight:700; color:#F8FAFC;">{summary['name']}</div>
-                    {status_badge}
-                </div>
-                <div style="font-size:0.8rem; color:#94A3B8; margin-bottom:8px;">
-                    Provider ID: <code>{summary['provider_id']}</code>
-                </div>
-                <div style="font-size:0.8rem; color:#CBD5E1; margin-bottom:10px;">
-                    API Target: <strong style="color:#38BDF8;">{summary['data_source']}</strong>
-                </div>
-                <div style="background:rgba(0,0,0,0.2); border:1px solid rgba(255,255,255,0.05); border-radius:6px; padding:10px; font-size:0.75rem; color:#94A3B8; margin-bottom:12px;">
-                    {summary['error_details'] or 'API connection verified and operational.'}
-                </div>
-                <div style="font-size:0.75rem; color:#64748B;">
-                    Last Sync: {summary['last_updated'] or 'Never'}<br>
-                    Supported Regions: {len(summary['available_regions'])} regions
-                </div>
-            </div>
-            """)
-
-    st.markdown("---")
-    st.markdown("#### 🔑 Environment Variables Setup Guidance")
+    with r_col2:
+        fig_radar = normalized_scores_radar(svc, rec.selected_normalized)
+        st.plotly_chart(fig_radar, use_container_width=True)
+else:
     st.markdown("""
-    Create or edit `.env` in the project root to configure optional cloud credentials:
-    ```bash
-    # Microsoft Azure (No key needed for public Retail Prices API)
-    # Amazon Web Services (For GetProducts API)
-    AWS_ACCESS_KEY_ID=your_access_key
-    AWS_SECRET_ACCESS_KEY=your_secret_key
-    AWS_DEFAULT_REGION=us-east-1
+    <div class="warn-card">
+        <h2>⚠️ No Eligible Service</h2>
+        <p style="color:#F87171;">All services in this category are currently unavailable.
+        Restore at least one service to resume recommendations.</p>
+    </div>""", unsafe_allow_html=True)
 
-    # Google Cloud Platform (For Billing Catalog API)
-    GCP_API_KEY=your_api_key
-    GCP_DEFAULT_REGION=us-central1
-    ```
-    """)
+# Explanation
+with st.expander("📝 Selection Explanation", expanded=True):
+    explanation = generate_explanation(
+        rec.selected_service, rec.selected_score, rec.selected_normalized,
+        rec.runner_up, rec.runner_up_score, rec.score_margin,
+        rec.excluded_services,
+    )
+    st.markdown(explanation)
 
-# ════════════════════════════════════════════════════════════════════
-# Workspace 4: Audit Ledger (SQLite History)
-# ════════════════════════════════════════════════════════════════════
-with tab_audit:
-    st.markdown("### 📜 SQLite Audit Ledger")
-    st.caption("Immutable record of pricing snapshots and QoS evaluation decisions stored in `cloud_command_center.db`.")
 
-    audit_t1, audit_t2 = st.tabs(["💰 Pricing Snapshots", "🎯 Recommendation History"])
+# ═══════════════════════════════════════════════════════════════════
+# SECTION D: Service Registry Table
+# ═══════════════════════════════════════════════════════════════════
 
-    with audit_t1:
-        snapshots = st.session_state.db.get_pricing_records()
-        if snapshots:
-            df_snaps = pd.DataFrame(snapshots)
-            st.dataframe(df_snaps, use_container_width=True, hide_index=True)
-            csv_snaps = df_snaps.to_csv(index=False).encode('utf-8')
-            st.download_button("📥 Export Pricing Snapshots CSV", data=csv_snaps, file_name="pricing_snapshots.csv", mime="text/csv")
-        else:
-            st.info("No pricing snapshots logged yet.")
+st.markdown('<div class="section-header">📋 Service Registry</div>', unsafe_allow_html=True)
 
-    with audit_t2:
-        recs = st.session_state.db.get_recommendation_history()
-        if recs:
-            df_recs = pd.DataFrame(recs)
-            st.dataframe(df_recs, use_container_width=True, hide_index=True)
-            csv_recs = df_recs.to_csv(index=False).encode('utf-8')
-            st.download_button("📥 Export Recommendations CSV", data=csv_recs, file_name="recommendation_history.csv", mime="text/csv")
-        else:
-            st.info("No recommendation history recorded yet. Run a recommendation and click 'Save Recommendation to SQLite Audit Log'.")
+baseline_map = {b.service_id: b for b in baselines}
+table_rows = []
+for svc in services:
+    bl = baseline_map.get(svc.service_id, svc)
+    health = classify_health(svc, bl.latency, bl.availability)
+    score, norms = evaluate_service(svc, weights)
+    table_rows.append({
+        "Service": svc.name,
+        "ID": svc.service_id,
+        "Latency (ms)": f"{svc.latency:.1f}",
+        "Cost ($)": f"${svc.cost:.3f}",
+        "Availability (%)": f"{svc.availability:.1f}",
+        "Reliability (%)": f"{svc.reliability:.1f}",
+        "Health": health,
+        "Status": svc.status,
+        "QoS Score": f"{score:.4f}",
+    })
+
+df_registry = pd.DataFrame(table_rows)
+st.dataframe(df_registry, use_container_width=True, hide_index=True)
+
+
+# ═══════════════════════════════════════════════════════════════════
+# SECTION E: QoS Analytics Suite
+# ═══════════════════════════════════════════════════════════════════
+
+st.markdown('<div class="section-header">📈 QoS Analytics</div>', unsafe_allow_html=True)
+
+available_svcs = [s for s in services if s.status == "AVAILABLE"]
+ranked = evaluate_all(available_svcs, weights) if available_svcs else []
+selected_id = rec.selected_service.service_id if rec.selected_service else None
+
+chart_col1, chart_col2 = st.columns(2)
+
+with chart_col1:
+    if ranked:
+        st.plotly_chart(qos_ranking_chart(ranked, selected_id), use_container_width=True)
+    else:
+        st.info("No available services to rank.")
+
+with chart_col2:
+    st.plotly_chart(health_distribution_chart(h_summary), use_container_width=True)
+
+chart_col3, chart_col4 = st.columns(2)
+
+with chart_col3:
+    st.plotly_chart(latency_chart(services), use_container_width=True)
+
+with chart_col4:
+    st.plotly_chart(availability_chart(services), use_container_width=True)
+
+chart_col5, chart_col6 = st.columns(2)
+
+with chart_col5:
+    st.plotly_chart(reliability_chart(services), use_container_width=True)
+
+with chart_col6:
+    st.plotly_chart(cost_chart(services), use_container_width=True)
+
+
+# ═══════════════════════════════════════════════════════════════════
+# SECTION F: Candidate Ranking
+# ═══════════════════════════════════════════════════════════════════
+
+if ranked:
+    st.markdown('<div class="section-header">🏆 Candidate Ranking</div>', unsafe_allow_html=True)
+    df_comparison = build_comparison_table(ranked)
+    st.dataframe(df_comparison, use_container_width=True, hide_index=True)
+
+
+# ═══════════════════════════════════════════════════════════════════
+# SECTION G: Simulation Event History
+# ═══════════════════════════════════════════════════════════════════
+
+st.markdown('<div class="section-header">📜 Simulation Event History</div>', unsafe_allow_html=True)
+
+events = simulator.get_history()
+if events:
+    df_events = build_event_history_table(events)
+    st.dataframe(df_events, use_container_width=True, hide_index=True)
+else:
+    st.info("No simulation events recorded yet. Use the sidebar controls to inject faults.")
